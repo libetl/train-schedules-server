@@ -1,8 +1,7 @@
-const {get} = require('axios')
-const unzip = require('yauzl')
-const fs = require('fs')
-const eventStream = require('event-stream')
-const moment = require('moment')
+import { readFile } from 'node:fs/promises'
+import { createInterface } from 'node:readline'
+import moment from './moment.js'
+import { zipEntries, entryStream } from './unzip.js'
 const retentionDays = 2
 
 const keys = {
@@ -78,41 +77,43 @@ const reduceArrays = entry => ({[entry[0]]: entry[1].reduce((acc, value) => {
                     acc[propertyName] ? [acc[propertyName], propertyValue] :
                         propertyValue})}, {})})
 
-const asStream = data => global.window ? new Buffer(new Uint8Array(data)) : data
+const fetchBuffer = url => url.startsWith('http')
+    ? fetch(url).then(response => {
+        if (!response.ok) throw new Error(`Download failed for ${url}: HTTP ${response.status}`)
+        return response.arrayBuffer()
+    }).then(arrayBuffer => Buffer.from(arrayBuffer))
+    : readFile(url)
 
+// Parses every GTFS table of the archive. The first line of each file is its header,
+// stored under result[fileName]; rows are nested under result[tableName].
+const readTables = async (buffer, neverAfter) => {
+    const result = {}
+    for (const entry of zipEntries(buffer)) {
+        const tableName = entry.fileName.replace('.txt', '')
+        if (!filteredProperties[tableName]) continue
+        const lines = createInterface({input: entryStream(buffer, entry), crlfDelay: Infinity})
+        for await (const line of lines) {
+            if (!line) continue
+            const splitData = line.replace(/^\uFEFF/, '').split(',').map(cell => cell.replace(/^['"](.*)['"]/, '$1'))
+            const header = result[entry.fileName]
+            if (!header) {
+                Object.assign(result, {[entry.fileName]: splitData}, {[tableName]: []})
+                continue
+            }
+            if (tableName === 'calendar_dates' && neverAfter.localeCompare(splitData[header.indexOf('date')]) < 0) continue
+            const newValue = header.map((label, i) => ({[label]: splitData[i]}))
+                .reduce((acc, value) => filteredProperties[tableName].includes(Object.keys(value)[0]) ?
+                    Object.assign(acc, value) : acc, {})
+            nestData(result, tableName, keys[tableName], newValue)
+        }
+    }
+    return result
+}
 
 const urlToDataStructure = url => {
-    let result = {}
     const neverAfter = moment().add(retentionDays, 'days').format('YYYYMMDD')
-    return (url.startsWith('http') ? get(url, {responseType: 'arraybuffer'}).then(({data}) => asStream(data)) :
-        new Promise(resolve => fs.readFile(url, (err, data) => resolve(data))))
-        .then(buffer => new Promise(resolve => unzip.fromBuffer(buffer, {lazyEntries: true},
-            (err, zipfile) => {
-                if (err) throw err
-                zipfile.readEntry()
-                zipfile.on('entry', entry =>
-                    zipfile.openReadStream(entry, (err, oneEntry) => {
-                        if (err) throw err
-                        oneEntry.on('end', () => zipfile.readEntry())
-                        oneEntry.pipe(eventStream.split())
-                            .pipe(eventStream.map((data, callback) => {
-                                const splitData = data.split(',').map(cell => cell.replace(/^['"](.*)['"]/, '$1'))
-                                const tableName = entry.fileName.replace('.txt', '')
-                                if (tableName === 'calendar_dates' && neverAfter.localeCompare(splitData[1]) < 0){
-                                    return result
-                                }
-                                const primaryKeyId = keys[tableName]
-                                const newValue = (result[entry.fileName] || []).map((label, i) => ({[label]: splitData[i]}))
-                                    .reduce((acc, value) => filteredProperties[tableName].includes(Object.keys(value)[0]) ?
-                                        Object.assign(acc, value) : acc, {})
-
-                                if (!result[entry.fileName]) return Object.assign(result, {[entry.fileName]: splitData}, {[tableName]: []})
-
-                                return nestData(result, tableName, primaryKeyId, newValue) && callback()
-                            }))
-                    }))
-                zipfile.on('end', () => resolve(result))
-            })))
+    return fetchBuffer(url)
+        .then(buffer => readTables(buffer, neverAfter))
         .then(data => Object.entries(data).reduce((acc, value) => Object.assign(acc, value[0].endsWith('.txt') ? {} :
             !keys[value[0]] ? {[value[0]]:value[1]} :
                 reduceArrays(value)), {}))
@@ -140,4 +141,4 @@ const mergeDatasets = datasets => datasets.reduce((result, dataset) =>
         Array.isArray(dataset[file]) ? {[file]: result[file].concat(dataset[file])} :
             {[file]: Object.assign(result[file], dataset[file])}).reduce((acc, value) => Object.assign({}, acc, value)), {})
 
-module.exports = zips => Promise.all(zips.map(urlToDataStructure)).then(mergeDatasets)
+export default zips => Promise.all(zips.map(urlToDataStructure)).then(mergeDatasets)

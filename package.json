@@ -1,22 +1,15 @@
 {
   "name": "trainschedulesserver",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "",
-  "main": "bin/trainSchedulesServer.js",
+  "module": "bin/train-schedules-server.js",
+  "type": "module",
   "scripts": {
-    "storeFallbackDump": "node ./storeFallbackDump.js",
-    "build": "webpack",
-    "start": "node ./trainSchedulesServer.js"
+    "storeFallbackDump": "node ./store-fallback-dump.js",
+    "build": "esbuild --format=esm --bundle train-schedules-server.js --platform=node --outdir=bin",
+    "start": "node ./train-schedules-server.js"
   },
   "dependencies": {
-    "axios": "latest",
-    "bfj": "latest",
-    "yauzl": "latest",
-    "event-stream": "latest",
-    "express": "latest",
-    "moment": "latest",
-    "uglifyjs-webpack-plugin": "latest",
-    "webpack": "latest"
   },
   "author": "",
   "license": "ISC"
